@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bluetooth testpagina – FTMS</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;padding:12px;background:#111;color:#eee;font-size:14px}
+h1{font-size:18px;margin:4px 0 8px}
+h2{font-size:15px;margin:14px 0 6px;color:#7fd}
+button{padding:8px 10px;margin:3px;border:1px solid #567;background:#222;color:#eee;border-radius:6px;font-size:14px}
+button:disabled{opacity:.4}
+.box{background:#1b1b1b;border:1px solid #333;border-radius:6px;padding:8px;margin-top:6px;white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px;word-break:break-all}
+.big{font-size:22px;font-family:ui-monospace,monospace;color:#ffe066}
+input[type=range]{width:100%}
+#log{height:220px;overflow:auto}
+.ok{color:#5f5}.err{color:#f66}.dim{color:#888}
+</style>
+</head>
+<body>
+<h1>Bluetooth testpagina (FTMS)</h1>
+<div class="dim">Werkt in Chrome op Android of desktop. Pagina moet via https:// of localhost draaien.</div>
+
+<h2>1. Verbinden</h2>
+<button id="conn">Verbind trainer</button>
+<button id="disc" disabled>Verbreek</button>
+<div class="box" id="dev">Niet verbonden.</div>
+
+<h2>2. Services en features</h2>
+<button id="read" disabled>Lees services en features</button>
+<div class="box" id="feat"></div>
+
+<h2>3. Live meting (Indoor Bike Data 0x2AD2)</h2>
+<div class="big">Vermogen: <span id="pw">–</span> W · Cadans: <span id="cd">–</span> rpm · Snelheid: <span id="sp">–</span> km/u</div>
+<div class="box" id="raw"></div>
+
+<h2>4. Besturing (Control Point 0x2AD9)</h2>
+<div class="dim">Eerst "Vraag controle" en daarna pas de andere knoppen. De trainer antwoordt met een indicatie die hieronder in het logboek komt.</div>
+<button id="ctl" disabled>Vraag controle (0x00)</button>
+<button id="start" disabled>Start (0x07)</button>
+<button id="stop" disabled>Stop (0x08)</button>
+<button id="reset" disabled>Reset (0x01)</button>
+<div>Doelvermogen: <b id="tv">150</b> W <input id="tgt" type="range" min="0" max="500" value="150" disabled></div>
+<button id="setp" disabled>Stuur doelvermogen (0x05)</button>
+<div>Helling (SIM): <b id="gv">0</b> % <input id="grd" type="range" min="-10" max="15" step="0.5" value="0" disabled></div>
+<button id="setg" disabled>Stuur helling (0x11)</button>
+
+<h2>5. Logboek</h2>
+<button id="clear">Wis logboek</button>
+<div class="box" id="log"></div>
+
+<script>
+const FTMS='fitness_machine';
+let dev=null,srv=null,ctrlCh=null,bikeCh=null;
+const $=id=>document.getElementById(id);
+const hex=dv=>Array.from(new Uint8Array(dv.buffer,dv.byteOffset,dv.byteLength)).map(b=>b.toString(16).padStart(2,'0')).join(' ');
+function log(msg,cls){const d=document.createElement('div');d.className=cls||'';d.textContent=new Date().toLocaleTimeString()+'  '+msg;$('log').appendChild(d);$('log').scrollTop=1e9}
+function setEnabled(on){
+  ['disc','read','ctl','start','stop','reset','setp','setg'].forEach(i=>$(i).disabled=!on);
+  $('tgt').disabled=!on;$('grd').disabled=!on;
+}
+
+$('conn').onclick=async()=>{
+  if(!navigator.bluetooth){log('Web Bluetooth niet beschikbaar. Gebruik Chrome of Edge.','err');return}
+  try{
+    dev=await navigator.bluetooth.requestDevice({filters:[{services:[FTMS]}],optionalServices:[FTMS]});
+    dev.addEventListener('gattserverdisconnected',()=>{log('Verbinding verbroken door trainer.','err');setEnabled(false);$('conn').disabled=false});
+    const server=await dev.gatt.connect();
+    srv=await server.getPrimaryService(FTMS);
+    $('dev').textContent='Verbonden met: '+(dev.name||'(zonder naam)')+'\nid: '+dev.id;
+    log('Verbonden met '+(dev.name||'trainer'),'ok');
+    $('conn').disabled=true;setEnabled(true);
+  }catch(e){log('Verbinden mislukt: '+e.message,'err')}
+};
+$('disc').onclick=()=>{if(dev&&dev.gatt.connected)dev.gatt.disconnect();setEnabled(false);$('conn').disabled=false;log('Verbroken.')};
+
+$('read').onclick=async()=>{
+  try{
+    const services=await dev.gatt.getPrimaryServices();
+    let out='Services:\n'+services.map(s=>'  '+s.uuid).join('\n');
+    const f=await srv.getCharacteristic(0x2ACC);
+    const fv=await f.readValue();
+    const mach=fv.getUint32(0,true),tgt=fv.getUint32(4,true);
+    out+='\n\nMachine features (0x2ACC): 0x'+mach.toString(16)+'\n';
+    const mNames=['Gem. snelheid','Cadans','Totale afstand','Weerstandsniveau','Vermogen','Gem. vermogen','Expended energy','Heart rate','Metabolisch','Tijd','Tijdsinterval','Fysieke staat','Stap-/ritmetellen','Richting','Enkelvoudige snelheid'];
+    for(let i=0;i<mNames.length;i++)if(mach&(1<<i))out+='  ✓ '+mNames[i]+'\n';
+    out+='\nTarget setting features: 0x'+tgt.toString(16)+'\n';
+    const tNames=['Snelheid','Helling','Weerstandsniveau','Vermogen (ERG)','Heart rate','Expended energy','Stap-/ritmetellen','Ademhaling','Lopen/rennen','Cadans','','','','Simulatieparameters (SIM)'];
+    for(let i=0;i<tNames.length;i++)if(tgt&(1<<i)&&tNames[i])out+='  ✓ '+tNames[i]+'\n';
+    try{
+      const pr=await srv.getCharacteristic(0x2AD8);
+      const pv=await pr.readValue();
+      out+='\nVermogensbereik (0x2AD8): min '+pv.getInt16(0,true)+' W, max '+pv.getInt16(2,true)+' W, stap '+pv.getUint16(4,true)+' W\n';
+    }catch(e){out+='\nVermogensbereik: niet beschikbaar ('+e.message+')\n'}
+    $('feat').textContent=out;log('Features uitgelezen.','ok');
+  }catch(e){log('Lezen mislukt: '+e.message,'err')}
+};
+
+// Indoor Bike Data parser (zelfde logica als de app)
+function parseBike(dv){
+  const f=dv.getUint16(0,true);let o=2,r={};
+  if(!(f&1)){r.speed=dv.getUint16(o,true)/100;o+=2}
+  if(f&2)o+=2;
+  if(f&4){r.cad=dv.getUint16(o,true)/2;o+=2}
+  if(f&8)o+=2;
+  if(f&16)o+=3;
+  if(f&32)o+=2;
+  if(f&64){r.power=dv.getInt16(o,true);o+=2}
+  return r;
+}
+$('ctl').onclick=()=>ctrl([0x00],'Vraag controle');
+$('start').onclick=()=>ctrl([0x07],'Start');
+$('stop').onclick=()=>ctrl([0x08,0x01],'Stop');
+$('reset').onclick=()=>ctrl([0x01],'Reset');
+$('tgt').oninput=()=>$('tv').textContent=$('tgt').value;
+$('grd').oninput=()=>$('gv').textContent=$('grd').value;
+$('setp').onclick=()=>{const w=+$('tgt').value;ctrl([0x05,w&255,(w>>8)&255],'Doelvermogen '+w+' W')};
+$('setg').onclick=()=>{const v=Math.round(+$('grd').value*100);ctrl([0x11,0,0,v&255,(v>>8)&255,0x33,0x33],'Helling '+$('grd').value+' %')};
+
+async function ctrl(bytes,label){
+  if(!ctrlCh){log('Besturing nog niet actief. Zet eerst de aansluiting klaar.','err');return}
+  try{
+    await ctrlCh.writeValueWithResponse(new Uint8Array(bytes));
+    log('Verstuurd: '+label+'  ['+bytes.map(b=>b.toString(16).padStart(2,'0')).join(' ')+']');
+  }catch(e){log('Schrijven mislukt ('+label+'): '+e.message,'err')}
+}
+
+// Activeer de meetservice en de besturing zodra de verbinding er is
+const origConn=$('conn').onclick;
+$('conn').addEventListener('click',()=>{},{once:false});
+async function activate(){
+  try{
+    bikeCh=await srv.getCharacteristic(0x2AD2);
+    bikeCh.addEventListener('characteristicvaluechanged',e=>{
+      const r=parseBike(e.target.value);
+      if(r.power!==undefined)$('pw').textContent=r.power;
+      if(r.cad!==undefined)$('cd').textContent=Math.round(r.cad);
+      if(r.speed!==undefined)$('sp').textContent=r.speed.toFixed(1);
+      $('raw').textContent='Ruw: '+hex(e.target.value);
+    });
+    await bikeCh.startNotifications();
+    log('Meting actief (0x2AD2).','ok');
+  }catch(e){log('Meting niet beschikbaar: '+e.message,'err')}
+  try{
+    ctrlCh=await srv.getCharacteristic(0x2AD9);
+    ctrlCh.addEventListener('characteristicvaluechanged',e=>{
+      const v=new Uint8Array(e.target.value.buffer);
+      const res=v[2]===1?'succes':'fout (code '+v[2]+')';
+      log('Antwoord trainer: opcode '+v[1].toString(16)+' → '+res,v[2]===1?'ok':'err');
+    });
+    await ctrlCh.startNotifications();
+    log('Besturing actief (0x2AD9).','ok');
+  }catch(e){log('Besturing niet beschikbaar: '+e.message,'err')}
+}
+const oldConnect=$('conn').onclick;
+$('conn').onclick=async()=>{await oldConnect();if(srv)await activate()};
+</script>
+</body>
+</html>
