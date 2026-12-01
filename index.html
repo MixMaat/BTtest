@@ -7,96 +7,71 @@
 <style>
 body{font-family:system-ui,sans-serif;margin:0;padding:12px;background:#111;color:#eee;font-size:14px}
 h1{font-size:18px;margin:4px 0 8px}
-h2{font-size:15px;margin:14px 0 6px;color:#7fd}
-button{padding:8px 10px;margin:3px;border:1px solid #567;background:#222;color:#eee;border-radius:6px;font-size:14px}
+h2{font-size:15px;margin:16px 0 6px;color:#7fd}
+button{padding:9px 11px;margin:3px;border:1px solid #567;background:#222;color:#eee;border-radius:6px;font-size:14px}
 button:disabled{opacity:.4}
-.box{background:#1b1b1b;border:1px solid #333;border-radius:6px;padding:8px;margin-top:6px;white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px;word-break:break-all}
-.big{font-size:22px;font-family:ui-monospace,monospace;color:#ffe066}
+.box{background:#1b1b1b;border:1px solid #333;border-radius:6px;padding:8px;margin-top:6px;white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px;word-break:break-word}
+.big{font-size:20px;font-family:ui-monospace,monospace;color:#ffe066;margin:8px 0}
+.dim{color:#888}
+#instr{font-size:16px;color:#fff;min-height:44px}
+#log{height:180px;overflow:auto}
+.ok{color:#5f5}.err{color:#f66}
+.flag{background:#3a2a00}
 input[type=range]{width:100%}
-#log{height:220px;overflow:auto}
-.ok{color:#5f5}.err{color:#f66}.dim{color:#888}
 </style>
 </head>
 <body>
 <h1>Bluetooth testpagina (FTMS)</h1>
-<div class="dim">Werkt in Chrome op Android of desktop. Pagina moet via https:// of localhost draaien.</div>
+<div class="dim">Chrome op Android of desktop. Via https:// of localhost. Sluit Zwift en andere apps die de trainer gebruiken.</div>
 
 <h2>1. Verbinden</h2>
 <button id="conn">Verbind trainer</button>
 <button id="disc" disabled>Verbreek</button>
 <div class="box" id="dev">Niet verbonden.</div>
 
-<h2>2. Services en features</h2>
+<h2>2. Features</h2>
 <button id="read" disabled>Lees services en features</button>
 <div class="box" id="feat"></div>
 
-<h2>3. Live meting (Indoor Bike Data 0x2AD2)</h2>
-<div class="big">Vermogen: <span id="pw">–</span> W · Cadans: <span id="cd">–</span> rpm · Snelheid: <span id="sp">–</span> km/u</div>
+<h2>3. Live meting</h2>
+<div class="big">Vermogen <span id="pw">–</span> W · Cadans <span id="cd">–</span> rpm · Snelheid <span id="sp">–</span> km/u</div>
 <div class="box" id="raw"></div>
 
-<h2>4. Besturing (Control Point 0x2AD9)</h2>
-<div class="dim">Eerst "Vraag controle" en daarna pas de andere knoppen. De trainer antwoordt met een indicatie die hieronder in het logboek komt.</div>
-<button id="ctl" disabled>Vraag controle (0x00)</button>
-<button id="start" disabled>Start (0x07)</button>
-<button id="stop" disabled>Stop (0x08)</button>
-<button id="reset" disabled>Reset (0x01)</button>
-<div>Doelvermogen: <b id="tv">150</b> W <input id="tgt" type="range" min="0" max="500" value="150" disabled></div>
-<button id="setp" disabled>Stuur doelvermogen (0x05)</button>
-<div>Helling (SIM): <b id="gv">0</b> % <input id="grd" type="range" min="-10" max="15" step="0.5" value="0" disabled></div>
-<button id="setg" disabled>Stuur helling (0x11)</button>
+<h2>4. Automatische ERG-test</h2>
+<div class="dim">Doelvermogen 160 W. Blokken: laag (55–65 rpm), gemiddeld (85–95 rpm), hoog (105–115 rpm). Per blok 10 s inspelen en 30 s meten.</div>
+<div><button id="go" disabled>Start test</button><button id="stopT" disabled>Stop test</button></div>
+<div class="box" id="instr">Verbind eerst de trainer.</div>
+<div>Hoe zwaar voelde het blok?
+<button class="eff" data-e="licht" disabled>licht</button>
+<button class="eff" data-e="normaal" disabled>normaal</button>
+<button class="eff" data-e="zwaar" disabled>zwaar</button></div>
+<div class="box" id="res">Nog geen resultaten.</div>
+<div><button id="csv" disabled>Download CSV</button><button id="json" disabled>Download JSON</button><button id="clearLS">Wis lokaal opgeslagen tests</button></div>
 
-<h2>5. Logboek</h2>
-<button id="clear">Wis logboek</button>
+<h2>5. Handmatige besturing (Control Point 0x2AD9)</h2>
+<div class="dim">Eerst "Vraag controle". Dit is nodig voor de automatische test.</div>
+<button id="ctl" disabled>Vraag controle</button>
+<button id="start" disabled>Start</button>
+<button id="stop" disabled>Stop</button>
+<div>Doelvermogen: <b id="tv">150</b> W <input id="tgt" type="range" min="0" max="500" value="150" disabled></div>
+<button id="setp" disabled>Stuur doelvermogen</button>
+<div>Helling (SIM): <b id="gv">0</b> % <input id="grd" type="range" min="-10" max="15" step="0.5" value="0" disabled></div>
+<button id="setg" disabled>Stuur helling</button>
+
+<h2>6. Logboek</h2>
 <div class="box" id="log"></div>
 
 <script>
-const FTMS='fitness_machine';
-let dev=null,srv=null,ctrlCh=null,bikeCh=null;
+const FTMS='fitness_machine',TARGET=160,SETTLE=10,REC=30;
+const BANDS=[{name:'laag',lo:55,hi:65},{name:'gemiddeld',lo:85,hi:95},{name:'hoog',lo:105,hi:115}];
+let dev=null,srv=null,ctrlCh=null,bikeCh=null,deviceName='';
+let live={p:null,c:null,s:null},running=false,cancel=false,samples=[],results=[],effortResolve=null;
 const $=id=>document.getElementById(id);
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const hex=dv=>Array.from(new Uint8Array(dv.buffer,dv.byteOffset,dv.byteLength)).map(b=>b.toString(16).padStart(2,'0')).join(' ');
 function log(msg,cls){const d=document.createElement('div');d.className=cls||'';d.textContent=new Date().toLocaleTimeString()+'  '+msg;$('log').appendChild(d);$('log').scrollTop=1e9}
-function setEnabled(on){
-  ['disc','read','ctl','start','stop','reset','setp','setg'].forEach(i=>$(i).disabled=!on);
-  $('tgt').disabled=!on;$('grd').disabled=!on;
-}
+function instr(t){$('instr').textContent=t}
 
-$('conn').onclick=async()=>{
-  if(!navigator.bluetooth){log('Web Bluetooth niet beschikbaar. Gebruik Chrome of Edge.','err');return}
-  try{
-    dev=await navigator.bluetooth.requestDevice({filters:[{services:[FTMS]}],optionalServices:[FTMS]});
-    dev.addEventListener('gattserverdisconnected',()=>{log('Verbinding verbroken door trainer.','err');setEnabled(false);$('conn').disabled=false});
-    const server=await dev.gatt.connect();
-    srv=await server.getPrimaryService(FTMS);
-    $('dev').textContent='Verbonden met: '+(dev.name||'(zonder naam)')+'\nid: '+dev.id;
-    log('Verbonden met '+(dev.name||'trainer'),'ok');
-    $('conn').disabled=true;setEnabled(true);
-  }catch(e){log('Verbinden mislukt: '+e.message,'err')}
-};
-$('disc').onclick=()=>{if(dev&&dev.gatt.connected)dev.gatt.disconnect();setEnabled(false);$('conn').disabled=false;log('Verbroken.')};
-
-$('read').onclick=async()=>{
-  try{
-    const services=await dev.gatt.getPrimaryServices();
-    let out='Services:\n'+services.map(s=>'  '+s.uuid).join('\n');
-    const f=await srv.getCharacteristic(0x2ACC);
-    const fv=await f.readValue();
-    const mach=fv.getUint32(0,true),tgt=fv.getUint32(4,true);
-    out+='\n\nMachine features (0x2ACC): 0x'+mach.toString(16)+'\n';
-    const mNames=['Gem. snelheid','Cadans','Totale afstand','Weerstandsniveau','Vermogen','Gem. vermogen','Expended energy','Heart rate','Metabolisch','Tijd','Tijdsinterval','Fysieke staat','Stap-/ritmetellen','Richting','Enkelvoudige snelheid'];
-    for(let i=0;i<mNames.length;i++)if(mach&(1<<i))out+='  ✓ '+mNames[i]+'\n';
-    out+='\nTarget setting features: 0x'+tgt.toString(16)+'\n';
-    const tNames=['Snelheid','Helling','Weerstandsniveau','Vermogen (ERG)','Heart rate','Expended energy','Stap-/ritmetellen','Ademhaling','Lopen/rennen','Cadans','','','','Simulatieparameters (SIM)'];
-    for(let i=0;i<tNames.length;i++)if(tgt&(1<<i)&&tNames[i])out+='  ✓ '+tNames[i]+'\n';
-    try{
-      const pr=await srv.getCharacteristic(0x2AD8);
-      const pv=await pr.readValue();
-      out+='\nVermogensbereik (0x2AD8): min '+pv.getInt16(0,true)+' W, max '+pv.getInt16(2,true)+' W, stap '+pv.getUint16(4,true)+' W\n';
-    }catch(e){out+='\nVermogensbereik: niet beschikbaar ('+e.message+')\n'}
-    $('feat').textContent=out;log('Features uitgelezen.','ok');
-  }catch(e){log('Lezen mislukt: '+e.message,'err')}
-};
-
-// Indoor Bike Data parser (zelfde logica als de app)
 function parseBike(dv){
   const f=dv.getUint16(0,true);let o=2,r={};
   if(!(f&1)){r.speed=dv.getUint16(o,true)/100;o+=2}
@@ -108,52 +83,156 @@ function parseBike(dv){
   if(f&64){r.power=dv.getInt16(o,true);o+=2}
   return r;
 }
-$('ctl').onclick=()=>ctrl([0x00],'Vraag controle');
-$('start').onclick=()=>ctrl([0x07],'Start');
-$('stop').onclick=()=>ctrl([0x08,0x01],'Stop');
-$('reset').onclick=()=>ctrl([0x01],'Reset');
-$('tgt').oninput=()=>$('tv').textContent=$('tgt').value;
-$('grd').oninput=()=>$('gv').textContent=$('grd').value;
-$('setp').onclick=()=>{const w=+$('tgt').value;ctrl([0x05,w&255,(w>>8)&255],'Doelvermogen '+w+' W')};
-$('setg').onclick=()=>{const v=Math.round(+$('grd').value*100);ctrl([0x11,0,0,v&255,(v>>8)&255,0x33,0x33],'Helling '+$('grd').value+' %')};
-
 async function ctrl(bytes,label){
-  if(!ctrlCh){log('Besturing nog niet actief. Zet eerst de aansluiting klaar.','err');return}
-  try{
-    await ctrlCh.writeValueWithResponse(new Uint8Array(bytes));
-    log('Verstuurd: '+label+'  ['+bytes.map(b=>b.toString(16).padStart(2,'0')).join(' ')+']');
-  }catch(e){log('Schrijven mislukt ('+label+'): '+e.message,'err')}
+  if(!ctrlCh)throw new Error('Besturing niet actief');
+  await ctrlCh.writeValueWithResponse(new Uint8Array(bytes));
+  if(label)log('Verstuurd: '+label+'  ['+bytes.map(b=>b.toString(16).padStart(2,'0')).join(' ')+']');
+}
+function setConnected(on){
+  $('disc').disabled=!on;$('read').disabled=!on;$('conn').disabled=on;
+  ['go','ctl','start','stop','setp','setg'].forEach(i=>$(i).disabled=!on);
+  $('tgt').disabled=!on;$('grd').disabled=!on;
+  if(on)instr('Klaar. Druk op "Start test".');else instr('Verbind eerst de trainer.');
 }
 
-// Activeer de meetservice en de besturing zodra de verbinding er is
-const origConn=$('conn').onclick;
-$('conn').addEventListener('click',()=>{},{once:false});
-async function activate(){
+$('conn').onclick=async()=>{
+  if(!navigator.bluetooth){log('Web Bluetooth niet beschikbaar. Gebruik Chrome of Edge.','err');return}
   try{
+    dev=await navigator.bluetooth.requestDevice({filters:[{services:[FTMS]}],optionalServices:[FTMS]});
+    deviceName=dev.name||'onbekend';
+    $('dev').textContent='Verbonden met: '+deviceName+'\nid: '+dev.id;
+    dev.addEventListener('gattserverdisconnected',()=>{log('Verbinding verbroken door trainer.','err');if(running)cancel=true;setConnected(false);$('dev').textContent='Verbroken.'});
+    const server=await dev.gatt.connect();
+    srv=await server.getPrimaryService(FTMS);
     bikeCh=await srv.getCharacteristic(0x2AD2);
     bikeCh.addEventListener('characteristicvaluechanged',e=>{
       const r=parseBike(e.target.value);
-      if(r.power!==undefined)$('pw').textContent=r.power;
-      if(r.cad!==undefined)$('cd').textContent=Math.round(r.cad);
-      if(r.speed!==undefined)$('sp').textContent=r.speed.toFixed(1);
+      if(r.power!==undefined)live.p=r.power;
+      if(r.cad!==undefined)live.c=r.cad;
+      if(r.speed!==undefined)live.s=r.speed;
+      $('pw').textContent=live.p??'–';$('cd').textContent=live.c!=null?Math.round(live.c):'–';$('sp').textContent=live.s!=null?live.s.toFixed(1):'–';
       $('raw').textContent='Ruw: '+hex(e.target.value);
     });
     await bikeCh.startNotifications();
-    log('Meting actief (0x2AD2).','ok');
-  }catch(e){log('Meting niet beschikbaar: '+e.message,'err')}
-  try{
     ctrlCh=await srv.getCharacteristic(0x2AD9);
     ctrlCh.addEventListener('characteristicvaluechanged',e=>{
       const v=new Uint8Array(e.target.value.buffer);
-      const res=v[2]===1?'succes':'fout (code '+v[2]+')';
-      log('Antwoord trainer: opcode '+v[1].toString(16)+' → '+res,v[2]===1?'ok':'err');
+      log('Antwoord trainer: opcode '+v[1].toString(16)+' → '+(v[2]===1?'succes':'fout (code '+v[2]+')'),v[2]===1?'ok':'err');
     });
     await ctrlCh.startNotifications();
-    log('Besturing actief (0x2AD9).','ok');
-  }catch(e){log('Besturing niet beschikbaar: '+e.message,'err')}
+    log('Verbonden met '+deviceName+'. Meting en besturing actief.','ok');
+    setConnected(true);
+  }catch(e){log('Verbinden mislukt: '+e.message,'err')}
+};
+$('disc').onclick=()=>{if(dev&&dev.gatt.connected)dev.gatt.disconnect();setConnected(false);$('dev').textContent='Verbroken.';log('Verbroken.')};
+
+$('read').onclick=async()=>{
+  try{
+    const services=await dev.gatt.getPrimaryServices();
+    let out='Services:\n'+services.map(s=>'  '+s.uuid).join('\n');
+    const fv=await (await srv.getCharacteristic(0x2ACC)).readValue();
+    const mach=fv.getUint32(0,true),tgt=fv.getUint32(4,true);
+    out+='\n\nMachine features: 0x'+mach.toString(16)+'\n';
+    const mN=['Gem. snelheid','Cadans','Totale afstand','Weerstandsniveau','Vermogen','Gem. vermogen','Expended energy','Heart rate','Metabolisch','Tijd','Tijdsinterval','Fysieke staat','Stap-/ritmetellen','Richting','Enkelvoudige snelheid'];
+    mN.forEach((n,i)=>{if(mach&(1<<i))out+='  ✓ '+n+'\n'});
+    out+='\nTarget setting features: 0x'+tgt.toString(16)+'\n';
+    const tN=['Snelheid','Helling','Weerstandsniveau','Vermogen (ERG)','Heart rate','Expended energy','Stap-/ritmetellen','Ademhaling','Lopen/rennen','Cadans','','','','Simulatieparameters (SIM)'];
+    tN.forEach((n,i)=>{if(tgt&(1<<i)&&n)out+='  ✓ '+n+'\n'});
+    try{
+      const pv=await (await srv.getCharacteristic(0x2AD8)).readValue();
+      out+='\nVermogensbereik: min '+pv.getInt16(0,true)+' W, max '+pv.getInt16(2,true)+' W, stap '+pv.getUint16(4,true)+' W\n';
+    }catch(e){out+='\nVermogensbereik: niet beschikbaar\n'}
+    $('feat').textContent=out;log('Features uitgelezen.','ok');
+  }catch(e){log('Lezen mislukt: '+e.message,'err')}
+};
+
+/* ---------- Automatische ERG-test ---------- */
+function countdown(sec,text){
+  return new Promise(async res=>{for(let i=sec;i>0&&!cancel;i--){instr(text+' · nog '+i+' s');await sleep(1000)}res()});
 }
-const oldConnect=$('conn').onclick;
-$('conn').onclick=async()=>{await oldConnect();if(srv)await activate()};
+function waitEffort(){
+  return new Promise(res=>{
+    document.querySelectorAll('.eff').forEach(b=>b.disabled=false);
+    effortResolve=v=>{document.querySelectorAll('.eff').forEach(b=>b.disabled=true);res(v)};
+  });
+}
+document.querySelectorAll('.eff').forEach(b=>b.onclick=()=>{if(effortResolve){const f=effortResolve;effortResolve=null;f(b.dataset.e)}});
+function summarize(b,rows){
+  const ok=rows.filter(r=>r.power!=null),pw=ok.map(r=>r.power);
+  const mean=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null;
+  const m=mean(pw),sd=pw.length?Math.sqrt(mean(pw.map(p=>(p-m)**2))):null;
+  const cads=rows.filter(r=>r.cad!=null).map(r=>r.cad);
+  return{band:b.name,cadRange:b.lo+'–'+b.hi,
+    meanPower:m!=null?Math.round(m):null,sdPower:sd!=null?Math.round(sd*10)/10:null,
+    meanErr:m!=null?Math.round(m-TARGET):null,
+    withinPct:ok.length?Math.round(100*ok.filter(r=>Math.abs(r.power-TARGET)<=TARGET*.05).length/ok.length):null,
+    meanCad:cads.length?Math.round(mean(cads)):null,
+    inBandPct:rows.length?Math.round(100*rows.filter(r=>r.inBand).length/rows.length):null,effort:null};
+}
+function showResults(){
+  if(!results.length){$('res').textContent='Nog geen resultaten.';return}
+  $('res').innerHTML=results.map(s=>`<div${Math.abs(s.meanErr??0)>TARGET*.05?' class="flag"':''}>${s.band} (${s.cadRange} rpm)
+  gem. vermogen ${s.meanPower} W · afwijking ${s.meanErr>0?'+':''}${s.meanErr} W · spreiding ±${s.sdPower} W
+  binnen 5% van doel: ${s.withinPct}% · gem. cadans ${s.meanCad} rpm · cadans in bereik: ${s.inBandPct}%
+  ervaren zwaarte: ${s.effort??'–'}</div>`).join('');
+}
+function saveLocal(){
+  try{
+    const all=JSON.parse(localStorage.getItem('bt_auto_tests')||'[]');
+    all.push({date:new Date().toISOString(),device:deviceName,target:TARGET,results,samples});
+    localStorage.setItem('bt_auto_tests',JSON.stringify(all));
+    log('Test lokaal opgeslagen ('+all.length+' in totaal).','ok');
+  }catch(e){log('Lokaal opslaan mislukt: '+e.message,'err')}
+}
+async function runTest(){
+  running=true;cancel=false;samples=[];results=[];
+  $('go').disabled=true;$('stopT').disabled=false;$('csv').disabled=true;$('json').disabled=true;
+  try{
+    await ctrl([0x00],'Vraag controle');
+    await ctrl([0x07],'Start');
+    for(const b of BANDS){
+      if(cancel)break;
+      await ctrl([0x05,TARGET&255,(TARGET>>8)&255],'Doelvermogen '+TARGET+' W');
+      await countdown(SETTLE,'Zet cadans op '+b.lo+'–'+b.hi+' rpm ('+b.name+') · inspelen');
+      if(cancel)break;
+      const rows=[];
+      for(let i=0;i<REC&&!cancel;i++){
+        await sleep(1000);
+        const row={t:new Date().toISOString(),band:b.name,target:TARGET,power:live.p,cad:live.c==null?null:Math.round(live.c),
+          inBand:live.c!=null&&live.c>=b.lo&&live.c<=b.hi,err:live.p==null?null:live.p-TARGET};
+        rows.push(row);
+        instr('Meten · '+b.name+' · '+(REC-i-1)+' s · cadans '+(row.cad??'–')+' rpm'+(row.inBand?'':' (buiten bereik)'));
+      }
+      if(cancel)break;
+      const s=summarize(b,rows);results.push(s);samples.push(...rows);showResults();
+      log('Blok '+b.name+' klaar: gem. '+s.meanPower+' W, doel '+TARGET+' W, cadans '+s.meanCad+' rpm');
+      instr('Hoe zwaar voelde het blok? Kies: licht, normaal of zwaar.');
+      s.effort=await waitEffort();showResults();
+    }
+    await ctrl([0x08,0x01],'Stop');
+    if(!cancel){saveLocal();$('csv').disabled=false;$('json').disabled=false;instr('Test klaar. Downloads zijn beschikbaar.')}
+    else instr('Test afgebroken.');
+  }catch(e){log('Fout tijdens test: '+e.message,'err');instr('Fout: '+e.message)}
+  running=false;$('go').disabled=false;$('stopT').disabled=true;
+}
+$('go').onclick=()=>runTest();
+$('stopT').onclick=()=>{cancel=true;log('Test gestopt door gebruiker.','err')};
+function download(name,type,text){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click()}
+$('csv').onclick=()=>{
+  const head='tijd,blok,doel_W,vermogen_W,cadans_rpm,in_cadansbereik,afwijking_W';
+  download('ergtest.csv','text/csv',[head,...samples.map(r=>[r.t,r.band,r.target,r.power,r.cad,r.inBand,r.err].join(','))].join('\n'));
+};
+$('json').onclick=()=>download('ergtest.json','application/json',JSON.stringify({device:deviceName,target:TARGET,results,samples},null,2));
+$('clearLS').onclick=()=>{localStorage.removeItem('bt_auto_tests');log('Lokaal opgeslagen tests gewist.')};
+
+/* ---------- Handmatige besturing ---------- */
+$('ctl').onclick=()=>ctrl([0x00],'Vraag controle').catch(e=>log(e.message,'err'));
+$('start').onclick=()=>ctrl([0x07],'Start').catch(e=>log(e.message,'err'));
+$('stop').onclick=()=>ctrl([0x08,0x01],'Stop').catch(e=>log(e.message,'err'));
+$('tgt').oninput=()=>$('tv').textContent=$('tgt').value;
+$('grd').oninput=()=>$('gv').textContent=$('grd').value;
+$('setp').onclick=()=>{const w=+$('tgt').value;ctrl([0x05,w&255,(w>>8)&255],'Doelvermogen '+w+' W').catch(e=>log(e.message,'err'))};
+$('setg').onclick=()=>{const v=Math.round(+$('grd').value*100);ctrl([0x11,0,0,v&255,(v>>8)&255,0x33,0x33],'Helling '+$('grd').value+' %').catch(e=>log(e.message,'err'))};
 </script>
 </body>
 </html>
