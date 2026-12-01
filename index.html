@@ -66,11 +66,32 @@ const FTMS='fitness_machine',TARGET=160,SETTLE=10,REC=30;
 const BANDS=[{name:'laag',lo:55,hi:65},{name:'gemiddeld',lo:85,hi:95},{name:'hoog',lo:105,hi:115}];
 let dev=null,srv=null,ctrlCh=null,bikeCh=null,deviceName='';
 let live={p:null,c:null,s:null},running=false,cancel=false,samples=[],results=[],effortResolve=null;
+let mode=null,granted=false;
 const $=id=>document.getElementById(id);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const hex=dv=>Array.from(new Uint8Array(dv.buffer,dv.byteOffset,dv.byteLength)).map(b=>b.toString(16).padStart(2,'0')).join(' ');
 function log(msg,cls){const d=document.createElement('div');d.className=cls||'';d.textContent=new Date().toLocaleTimeString()+'  '+msg;$('log').appendChild(d);$('log').scrollTop=1e9}
 function instr(t){$('instr').textContent=t}
+// ERG en SIM nooit tegelijk: wisselen = eerst stoppen, dan de andere modus starten
+async function setMode(m){
+  if(!ctrlCh)throw new Error('Besturing niet actief');
+  if(!granted){await ctrl([0x00],'Vraag controle');granted=true}
+  if(mode!==m){
+    if(mode!==null)await ctrl([0x08,0x01],'Stop (wissel naar '+m.toUpperCase()+')');
+    mode=m;
+    await ctrl([0x07],'Start ('+m.toUpperCase()+')');
+  }
+}
+async function sendTarget(w){
+  if(w>300&&!confirm('Doelvermogen boven 300 W. Weet je zeker dat je dit wilt sturen?'))return;
+  await setMode('erg');
+  await ctrl([0x05,w&255,(w>>8)&255],'Doelvermogen '+w+' W');
+}
+async function sendGrade(g){
+  await setMode('sim');
+  const v=Math.round(g*100);
+  await ctrl([0x11,0,0,v&255,(v>>8)&255,0x33,0x33],'Helling '+g+' %');
+}
 
 function parseBike(dv){
   const f=dv.getUint16(0,true);let o=2,r={};
@@ -89,6 +110,7 @@ async function ctrl(bytes,label){
   if(label)log('Verstuurd: '+label+'  ['+bytes.map(b=>b.toString(16).padStart(2,'0')).join(' ')+']');
 }
 function setConnected(on){
+  if(!on){mode=null;granted=false}
   $('disc').disabled=!on;$('read').disabled=!on;$('conn').disabled=on;
   ['go','ctl','start','stop','setp','setg'].forEach(i=>$(i).disabled=!on);
   $('tgt').disabled=!on;$('grd').disabled=!on;
@@ -188,11 +210,10 @@ async function runTest(){
   running=true;cancel=false;samples=[];results=[];
   $('go').disabled=true;$('stopT').disabled=false;$('csv').disabled=true;$('json').disabled=true;
   try{
-    await ctrl([0x00],'Vraag controle');
-    await ctrl([0x07],'Start');
+    await setMode('erg');
     for(const b of BANDS){
       if(cancel)break;
-      await ctrl([0x05,TARGET&255,(TARGET>>8)&255],'Doelvermogen '+TARGET+' W');
+      await sendTarget(TARGET);
       await countdown(SETTLE,'Zet cadans op '+b.lo+'–'+b.hi+' rpm ('+b.name+') · inspelen');
       if(cancel)break;
       const rows=[];
@@ -226,13 +247,13 @@ $('json').onclick=()=>download('ergtest.json','application/json',JSON.stringify(
 $('clearLS').onclick=()=>{localStorage.removeItem('bt_auto_tests');log('Lokaal opgeslagen tests gewist.')};
 
 /* ---------- Handmatige besturing ---------- */
-$('ctl').onclick=()=>ctrl([0x00],'Vraag controle').catch(e=>log(e.message,'err'));
-$('start').onclick=()=>ctrl([0x07],'Start').catch(e=>log(e.message,'err'));
-$('stop').onclick=()=>ctrl([0x08,0x01],'Stop').catch(e=>log(e.message,'err'));
+$('ctl').onclick=()=>setMode(mode||'erg').catch(e=>log(e.message,'err'));
+$('start').onclick=()=>setMode(mode||'erg').catch(e=>log(e.message,'err'));
+$('stop').onclick=()=>ctrl([0x08,0x01],'Stop').then(()=>{mode=null}).catch(e=>log(e.message,'err'));
 $('tgt').oninput=()=>$('tv').textContent=$('tgt').value;
 $('grd').oninput=()=>$('gv').textContent=$('grd').value;
-$('setp').onclick=()=>{const w=+$('tgt').value;ctrl([0x05,w&255,(w>>8)&255],'Doelvermogen '+w+' W').catch(e=>log(e.message,'err'))};
-$('setg').onclick=()=>{const v=Math.round(+$('grd').value*100);ctrl([0x11,0,0,v&255,(v>>8)&255,0x33,0x33],'Helling '+$('grd').value+' %').catch(e=>log(e.message,'err'))};
+$('setp').onclick=()=>sendTarget(+$('tgt').value).catch(e=>log(e.message,'err'));
+$('setg').onclick=()=>sendGrade(+$('grd').value).catch(e=>log(e.message,'err'));
 </script>
 </body>
 </html>
